@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TP05: مزامنة الساعات بين لوحات ESP32</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+  <h1>TP05: مزامنة الساعات بين لوحات ESP32</h1>
+  <p>كل اللوحات تضبط ساعتها على ساعة الحاسوب، ثم يقيس الحاسوب الفرق بينها.</p>
+  <nav>
+    <a href="#idea">الفكرة</a>
+    <a href="#calcul">الحساب</a>
+    <a href="#run">التشغيل</a>
+    <a href="#esp32">دوال ESP32</a>
+    <a href="#pc">دوال الحاسوب</a>
+    <a href="#problems">حل المشاكل</a>
+  </nav>
+</header>
+
+<main>
+
+  <section id="idea">
+    <h2>الفكرة</h2>
+    <p><strong>المشكلة:</strong> كل لوحة لها ساعة داخلية تنحرف قليلاً مع الوقت، فبعد مدة تختلف ساعات اللوحات.</p>
+    <p><strong>الحل:</strong> الحاسوب هو الساعة المرجعية. كل 5 ثوانٍ تسأله كل لوحة عن الوقت وتصحّح ساعتها. هذه هي فكرة بروتوكول NTP، وقد كتبناها هنا بشكل مبسّط.</p>
+    <p><strong>القياس:</strong> كل ثانية ترسل كل لوحة نبضة إلى الحاسوب. إذا وصلت النبضات في نفس اللحظة تقريباً، فالمزامنة تعمل.</p>
+
+    <h3>ملفات المشروع</h3>
+    <table>
+      <tr><th>الملف</th><th>أين يعمل</th><th>دوره</th></tr>
+      <tr><td><code>esp32_clock/esp32_clock.ino</code></td><td>على كل لوحة (نفس الكود)</td><td>يضبط الساعة ويرسل النبضات</td></tr>
+      <tr><td><code>pc_server.py</code></td><td>على الحاسوب</td><td>يعطي الوقت ويقيس الفرق</td></tr>
+    </table>
+  </section>
+
+  <section id="calcul">
+    <h2>كيف تحسب اللوحة الوقت؟</h2>
+    <p>الرسالة تحتاج وقتاً لتصل، لذلك لا يكفي أن نأخذ وقت الحاسوب كما هو. نسجّل 4 لحظات:</p>
+
+    <svg class="diagram" viewBox="0 0 600 300" role="img" aria-label="اللوحة ترسل السؤال في T1، ويصل إلى الحاسوب في T2، ويرسل الحاسوب الرد في T3، ويصل إلى اللوحة في T4">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+          <path d="M0 0 L10 5 L0 10 Z"/>
+        </marker>
+      </defs>
+      <text class="name" x="140" y="28">ESP32</text>
+      <text class="name" x="460" y="28">الحاسوب</text>
+      <line class="life" x1="140" y1="45" x2="140" y2="285"/>
+      <line class="life" x1="460" y1="45" x2="460" y2="285"/>
+
+      <line class="message" x1="140" y1="75" x2="456" y2="125" marker-end="url(#arrow)"/>
+      <line class="message" x1="460" y1="185" x2="144" y2="235" marker-end="url(#arrow)"/>
+      <text x="300" y="82">ASK T1</text>
+      <text x="300" y="192">T1 T2 T3</text>
+
+      <text class="time" x="95" y="81">T1</text>
+      <text class="time" x="505" y="131">T2</text>
+      <text class="time" x="505" y="191">T3</text>
+      <text class="time" x="95" y="241">T4</text>
+    </svg>
+
+    <table>
+      <tr><th>اللحظة</th><th>معناها</th><th>بأي ساعة؟</th></tr>
+      <tr><td>T1</td><td>إرسال السؤال</td><td>ساعة اللوحة</td></tr>
+      <tr><td>T2</td><td>وصول السؤال</td><td>ساعة الحاسوب</td></tr>
+      <tr><td>T3</td><td>إرسال الرد</td><td>ساعة الحاسوب</td></tr>
+      <tr><td>T4</td><td>وصول الرد</td><td>ساعة اللوحة</td></tr>
+    </table>
+
+    <pre><code>offset     = ((T2 - T1) + (T3 - T4)) / 2     // الإزاحة
+round trip = (T4 - T1) - (T3 - T2)           // زمن الذهاب والإياب</code></pre>
+
+    <h3>مثال بالأرقام</h3>
+    <p>لنفرض أن ساعة اللوحة متأخرة بـ <bdi dir="ltr">50 ms</bdi>، وأن كل رسالة تحتاج <bdi dir="ltr">3 ms</bdi> لتصل:</p>
+    <pre><code>T1 = 100    T2 = 153    T3 = 154    T4 = 107
+
+offset     = ((153 - 100) + (154 - 107)) / 2 = (53 + 47) / 2 = 50 ms
+round trip = (107 - 100) - (154 - 153)       = 7 - 1         = 6 ms</code></pre>
+    <p>وجدت اللوحة أنها متأخرة بـ <bdi dir="ltr">50 ms</bdi>، فتضيفها إلى ساعتها.</p>
+    <p class="note">الحساب يفترض أن زمن الذهاب يساوي زمن الإياب. في الواي فاي يختلفان قليلاً، ولهذا يبقى خطأ صغير.</p>
+  </section>
+
+  <section id="run">
+    <h2>طريقة التشغيل</h2>
+    <p>تحتاج لوحتين ESP32 أو أكثر، وحاسوباً عليه Arduino IDE (مع حزمة esp32) وبايثون 3، وشبكة واي فاي 2.4GHz حتى بدون إنترنت.</p>
+
+    <ol>
+      <li>
+        <p>صِل الحاسوب بالواي فاي، ثم اعرف عنوانه (في لينكس):</p>
+        <pre><code>hostname -I</code></pre>
+        <p>خذ العنوان الخاص بالواي فاي، وهو عادةً الأول.</p>
+      </li>
+      <li>
+        <p>افتح <code>esp32_clock.ino</code> وغيّر هذه الأسطر الثلاثة:</p>
+        <pre><code>const char* WIFI_NAME = "YOUR_WIFI";
+const char* WIFI_PASSWORD = "YOUR_PASSWORD";
+const char* PC_IP = "192.168.1.10";</code></pre>
+      </li>
+      <li>
+        <p>ارفع نفس الكود على كل لوحة من Arduino IDE.</p>
+      </li>
+      <li>
+        <p>افتح Terminal في مجلد <code>TP05</code> وشغّل الخادم:</p>
+        <pre><code>python3 pc_server.py</code></pre>
+      </li>
+      <li>
+        <p>بعد ثوانٍ يظهر سطر كل ثانية. هذا مثال للشكل:</p>
+        <pre><code>Server ready on port 5005, waiting for the boards...
+second 1797275989: 2 boards, difference = 1.85 ms
+second 1797275990: 2 boards, difference = 2.10 ms</code></pre>
+        <p>للتوقف اضغط <bdi dir="ltr"><kbd>Ctrl</kbd> + <kbd>C</kbd></bdi>.</p>
+      </li>
+    </ol>
+
+    <h3>كيف أقرأ النتيجة؟</h3>
+    <ul>
+      <li><strong>بضع ميلي ثوانٍ:</strong> المزامنة تعمل.</li>
+      <li><strong>رقم كبير من حين لآخر:</strong> غالباً تأخرت رسالة في الواي فاي، لأن القياس يشمل زمن وصول النبضة.</li>
+      <li><strong>رقم كبير دائماً:</strong> الشبكة بطيئة أو اللوحة بعيدة عن نقطة الاتصال.</li>
+    </ul>
+  </section>
+
+  <section id="esp32">
+    <h2>شرح دوال ESP32</h2>
+    <p>كل الأوقات في الكود بالميكروثانية: 1 ثانية = 1000000.</p>
+
+    <h3><code>getTime()</code></h3>
+    <p>تعطي الوقت المتزامن. لا نغيّر الساعة الداخلية، بل نضيف إليها التصحيح:</p>
+    <pre><code>return esp_timer_get_time() + correction;</code></pre>
+
+    <h3><code>sendToPc(message)</code></h3>
+    <p>ترسل رسالة نصية إلى الحاسوب عبر UDP. اخترنا UDP لأنه سريع ولا يحتاج إلى فتح اتصال.</p>
+
+    <h3><code>askTime()</code></h3>
+    <p>تسجّل T1 وترسل السؤال <code>ASK T1</code>.</p>
+
+    <h3><code>readAnswer()</code></h3>
+    <p>هي أهم دالة في الكود. إذا وصل رد من الحاسوب:</p>
+    <ol>
+      <li>تسجّل T4 فوراً.</li>
+      <li>تقرأ T1 وT2 وT3 من الرد.</li>
+      <li>تحسب الإزاحة وزمن الذهاب والإياب.</li>
+      <li>تتجاهل الرد إذا تجاوز الزمن <bdi dir="ltr">50 ms</bdi>، لأنه غير دقيق.</li>
+      <li>تضيف الإزاحة إلى التصحيح:</li>
+    </ol>
+    <pre><code>correction = correction + offset;</code></pre>
+
+    <h3><code>sendPulse()</code></h3>
+    <p>عند بداية كل ثانية جديدة ترسل <code>PULSE</code> مع رقم الثانية. لا تعمل إلا بعد أول مزامنة ناجحة.</p>
+
+    <h3><code>setup()</code></h3>
+    <p>تعمل مرة واحدة عند التشغيل: تتصل بالواي فاي وتفتح منفذ UDP. السطر <code>WiFi.setSleep(false)</code> يوقف توفير الطاقة حتى لا تتأخر الرسائل.</p>
+
+    <h3><code>loop()</code></h3>
+    <p>تتكرر باستمرار: تسأل عن الوقت كل 5 ثوانٍ، وتقرأ الردود، وترسل النبضات.</p>
+  </section>
+
+  <section id="pc">
+    <h2>شرح دوال الحاسوب</h2>
+
+    <h3><code>now()</code></h3>
+    <p>تعطي وقت الحاسوب بالميكروثانية. هذا هو الوقت المرجعي لكل اللوحات.</p>
+
+    <h3><code>main()</code></h3>
+    <p>تنتظر الرسائل على المنفذ 5005، وتسجّل لحظة وصول كل رسالة، ثم تتصرف حسب نوعها:</p>
+    <table>
+      <tr><th>الرسالة</th><th>ماذا يفعل الحاسوب</th></tr>
+      <tr><td><code>ASK T1</code></td><td>يردّ بـ <code>T1 T2 T3</code></td></tr>
+      <tr><td><code>PULSE second</code></td><td>يحفظ لحظة وصول نبضة هذه اللوحة</td></tr>
+    </table>
+    <p>يميّز الحاسوب كل لوحة بعنوان IP الخاص بها، ولهذا نرفع نفس الكود على كل اللوحات.</p>
+
+    <h3><code>show(second, pulses)</code></h3>
+    <p>تعرض نتيجة ثانية واحدة. الفرق هو آخر نبضة وصلت ناقص أول نبضة وصلت:</p>
+    <pre><code>difference = max(pulses.values()) - min(pulses.values())</code></pre>
+  </section>
+
+  <section id="problems">
+    <h2>حل المشاكل</h2>
+    <table>
+      <tr><th>المشكلة</th><th>الحل</th></tr>
+      <tr><td>تظهر نقاط <code>.....</code> بلا توقف في Serial Monitor</td><td>تأكد من اسم الواي فاي وكلمة السر، وأن الشبكة 2.4GHz.</td></tr>
+      <tr><td>اللوحة متصلة لكن لا يصل شيء إلى الحاسوب</td><td>تأكد من <code>PC_IP</code>، وأن الجدار الناري يسمح بالمنفذ UDP 5005.</td></tr>
+      <tr><td>تظهر <code>only 1 board</code></td><td>لوحة واحدة فقط متصلة. افحص اللوحة الأخرى.</td></tr>
+      <tr><td>تتكرر <code>Answer too slow, ignored</code></td><td>الشبكة بطيئة. قرّب اللوحة أو استعمل نقطة اتصال الحاسوب.</td></tr>
+      <tr><td>لا يظهر شيء في Serial Monitor</td><td>اختر السرعة 115200. في ESP32-S3 فعّل <code>USB CDC On Boot</code>.</td></tr>
+    </table>
+  </section>
+
+</main>
+
+</body>
+</html>
